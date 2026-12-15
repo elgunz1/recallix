@@ -109,20 +109,33 @@ export async function POST(request:Request) {
     const schema = z.toJSONSchema(config.schema, {unrepresentable:"any"});
     const excluded = new Set(["$schema","additionalProperties","maxLength","minLength"]);
     const responseJsonSchema = JSON.parse(JSON.stringify(schema, (field, value) => excluded.has(field) ? undefined : value));
+    const provider = new GoogleGenAI({apiKey:key, httpOptions:{baseUrl:process.env.GOOGLE_GEMINI_BASE_URL, timeout:12000, retryOptions:{attempts:1}}});
+    const instructions = system + config.rule + " Respond in the requested language code (source means keep the material's language).";
     for (let attempt=0; attempt<2; attempt++) {
-      const provider = new GoogleGenAI({apiKey:key, httpOptions:{baseUrl:process.env.GOOGLE_GEMINI_BASE_URL, timeout:23000, retryOptions:{attempts:1}}});
-      const response = await provider.models.generateContent({
-        model,
-        contents:[{role:"user",parts}],
-        config:{
-          systemInstruction:system + config.rule + " Respond in the requested language code (source means keep the material's language).",
-          responseMimeType:"application/json",responseJsonSchema,maxOutputTokens:input.action==="analyze"?15000:9000,
-          abortSignal:request.signal,
-        },
-      });
-      const json = response.text;
+      const structured = attempt === 0;
+      let json: string | undefined;
+      try {
+        const response = await provider.models.generateContent({
+          model,
+          contents:[{role:"user",parts}],
+          config:{
+            systemInstruction:structured ? instructions : instructions + "\nReturn one JSON object with no explanation. Target schema: " + JSON.stringify(responseJsonSchema),
+            ...(structured ? {responseMimeType:"application/json",responseJsonSchema} : {}),
+            maxOutputTokens:input.action==="analyze"?15000:9000,
+            abortSignal:request.signal,
+          },
+        });
+        json = response.text;
+      } catch (error) {
+        // Some Gemini gateways reject native structured output. Keep server-side validation on the fallback.
+        if (structured && error instanceof ApiError && error.status === 400) {
+          continue;
+        }
+        throw error;
+      }
+      const value = (json ?? "").trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/iu, "$1");
       let payload:unknown;
-      try { payload = JSON.parse(json ?? ""); } catch { continue; }
+      try { payload = JSON.parse(value); } catch { continue; }
       const data = config.schema.safeParse(payload);
       if (!data.success) continue;
       if (input.action === "quiz" && "questions" in data.data) {
