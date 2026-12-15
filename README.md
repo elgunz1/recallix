@@ -16,7 +16,7 @@ Open http://localhost:3000. The demo and manual mode work before Gemini is confi
 
 ## Gemini
 
-Set `GEMINI_API_KEY` and optionally `GEMINI_MODEL` in the server environment. The default model is `gemini-3.8-flash`. The API route never sends the key to browsers. It validates JSON requests and responses using Zod, limits upload sizes, checks media signatures, times out provider requests, and uses a Netlify per-IP and per-domain rate limit. Apply provider-side quotas for a spending ceiling across visitors.
+Set `GEMINI_API_KEY` and optionally `GEMINI_MODEL` in the server environment. The default model is `gemini-3.1-flash-lite`. The API route never sends the key to browsers. It validates JSON requests and responses using Zod, limits upload sizes, checks media signatures, times out provider requests, and uses a Netlify per-IP and per-domain rate limit. Apply provider-side quotas for a spending ceiling across visitors.
 
 Text from PDF, DOCX, PPTX, XLSX, CSV, TXT and Markdown is read locally. JPG, PNG, WEBP and entirely image-based PDF documents are sent to Gemini only when the user chooses AI analysis and grants consent. The limit is 12 MB per local file, 4 MB per image or scanned PDF sent for analysis, five files per batch and 200 PDF pages. If a PDF combines selectable text and scanned pages, the selectable text is extracted locally. Upload the scanned pages as images to analyze their contents.
 

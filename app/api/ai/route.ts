@@ -102,14 +102,15 @@ export async function POST(request:Request) {
     if (config.media) checkMedia(config.media);
     const key = process.env.GEMINI_API_KEY;
     if (!key) return fail(503,"AI_UNCONFIGURED");
-    const model = process.env.GEMINI_MODEL || "gemini-3.8-flash";
+    const model = process.env.GEMINI_MODEL || "gemini-3.1-flash-lite";
     if (!/^[a-z0-9][a-z0-9.-]+$/u.test(model)) return fail(503,"AI_UNCONFIGURED");
     const parts: Part[] = [{text:JSON.stringify(config.data)}];
     if (config.media) parts.push({inlineData:{mimeType:config.media.mime,data:config.media.data}});
     const schema = z.toJSONSchema(config.schema, {unrepresentable:"any"});
-    const {$schema: _version,...responseJsonSchema} = schema;
+    const excluded = new Set(["$schema","additionalProperties","maxLength","minLength"]);
+    const responseJsonSchema = JSON.parse(JSON.stringify(schema, (field, value) => excluded.has(field) ? undefined : value));
     for (let attempt=0; attempt<2; attempt++) {
-      const provider = new GoogleGenAI({apiKey:key, httpOptions:{baseUrl:process.env.GOOGLE_GEMINI_BASE_URL, timeout:24000}});
+      const provider = new GoogleGenAI({apiKey:key, httpOptions:{baseUrl:process.env.GOOGLE_GEMINI_BASE_URL, timeout:23000, retryOptions:{attempts:1}}});
       const response = await provider.models.generateContent({
         model,
         contents:[{role:"user",parts}],
@@ -137,7 +138,7 @@ export async function POST(request:Request) {
     if (error instanceof ApiError) {
       if(error.status===429) return fail(429,"RATE_LIMIT");
       if([401,403,404].includes(error.status)) return fail(503,"AI_CONFIG");
-      if(error.status===400) return fail(422,"AI_OUTPUT");
+      if(error.status===400) return fail(422,"AI_REQUEST_REJECTED");
     }
     if (error instanceof HttpError) return fail(error.status,error.code);
     if (error instanceof Error && ["TimeoutError","AbortError"].includes(error.name)) return fail(504,"AI_TIMEOUT");

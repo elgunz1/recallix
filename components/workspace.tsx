@@ -84,7 +84,7 @@ export function Workspace({section}:{section:Section}) {
       <span>{t("Workspace","Öyrənmə məkanı")}</span><ChevronRight size={14}/><strong>{current?t(current[1],current[2]):t("Demo","Demo")}</strong></div>
       <div className="actions"><button onClick={()=>changeLanguage(language==="en"?"az":"en")} className="icon-btn language" aria-label={t("Change language","Dili dəyiş")}>{language.toUpperCase()}</button><Theme dark={dark} t={t} onClick={changeTheme}/></div>
     </header><main className="workspace-main" id="workspace-main">{content}</main></div>
-    {upload&&<Upload t={t} onClose={()=>setUpload(false)} onSaved={()=>{setUpload(false);notice(t("Material saved.","Material saxlanıldı."));router.push("/library");}}/>}
+    {upload&&<Upload t={t} onClose={()=>setUpload(false)} onSaved={()=>{setUpload(false);notice(t("Material saved.","Material saxlanıldı."));if(section!=="library")router.push("/library");}}/>}
     {onboarding&&!upload&&<Onboarding t={t} onClose={closeOnboarding} notice={notice}/>}
     {toast&&<div role="status" className="toast"><span>{toast}</span><button className="icon-btn" aria-label={t("Close message","Mesajı bağla")} onClick={()=>setToast("")}><X size={17}/></button></div>}
   </div>;
