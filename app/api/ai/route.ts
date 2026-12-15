@@ -1,3 +1,4 @@
+import { GoogleGenAI, ApiError, type Part } from "@google/genai";
 import { z } from "zod";
 import { analysisSchema, conceptSchema, difficulties, kinds, normalize, questionSchema } from "../../../lib/learning";
 
@@ -103,25 +104,22 @@ export async function POST(request:Request) {
     if (!key) return fail(503,"AI_UNCONFIGURED");
     const model = process.env.GEMINI_MODEL || "gemini-3.8-flash";
     if (!/^[a-z0-9][a-z0-9.-]+$/u.test(model)) return fail(503,"AI_UNCONFIGURED");
-    const parts: unknown[] = [{text:JSON.stringify(config.data)}];
+    const parts: Part[] = [{text:JSON.stringify(config.data)}];
     if (config.media) parts.push({inlineData:{mimeType:config.media.mime,data:config.media.data}});
     const schema = z.toJSONSchema(config.schema, {unrepresentable:"any"});
     const {$schema: _version,...responseJsonSchema} = schema;
     for (let attempt=0; attempt<2; attempt++) {
-      const response = await fetch("https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent",{
-        method:"POST", headers:{"Content-Type":"application/json","x-goog-api-key":key},
-        signal:AbortSignal.any([request.signal,AbortSignal.timeout(17_000)]),
-        body:JSON.stringify({
-          systemInstruction:{parts:[{text:system + config.rule + " Respond in the requested language code (source means keep the material's language)."}]},
-          contents:[{role:"user",parts}],
-          generationConfig:{responseMimeType:"application/json",responseJsonSchema,maxOutputTokens:input.action==="analyze"?15_000:9000},
-        }),
+      const provider = new GoogleGenAI({apiKey:key, httpOptions:{baseUrl:process.env.GOOGLE_GEMINI_BASE_URL, timeout:24000}});
+      const response = await provider.models.generateContent({
+        model,
+        contents:[{role:"user",parts}],
+        config:{
+          systemInstruction:system + config.rule + " Respond in the requested language code (source means keep the material's language).",
+          responseMimeType:"application/json",responseJsonSchema,maxOutputTokens:input.action==="analyze"?15000:9000,
+          abortSignal:request.signal,
+        },
       });
-      if (response.status === 429) return fail(429,"RATE_LIMIT");
-      if (response.status === 401 || response.status === 403 || response.status === 404) return fail(503,"AI_CONFIG");
-      if (!response.ok) return fail(502,"AI_UNAVAILABLE");
-      const raw = await response.json();
-      const json = raw.candidates?.[0]?.content?.parts?.filter((part:{text?:string;thought?:boolean}) => !part.thought && part.text).map((part:{text:string}) => part.text).join("");
+      const json = response.text;
       let payload:unknown;
       try { payload = JSON.parse(json ?? ""); } catch { continue; }
       const data = config.schema.safeParse(payload);
@@ -136,6 +134,11 @@ export async function POST(request:Request) {
     }
     return fail(422,"AI_OUTPUT");
   } catch (error) {
+    if (error instanceof ApiError) {
+      if(error.status===429) return fail(429,"RATE_LIMIT");
+      if([401,403,404].includes(error.status)) return fail(503,"AI_CONFIG");
+      if(error.status===400) return fail(422,"AI_OUTPUT");
+    }
     if (error instanceof HttpError) return fail(error.status,error.code);
     if (error instanceof Error && ["TimeoutError","AbortError"].includes(error.name)) return fail(504,"AI_TIMEOUT");
     return fail(502,"AI_UNAVAILABLE");
