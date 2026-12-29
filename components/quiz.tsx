@@ -4,7 +4,7 @@ import Link from "next/link";
 import dynamic from "next/dynamic";
 import { ArrowLeft, ArrowRight, Check, Clock3, Flag, Lightbulb, Mic, Sparkles, Target, Volume2 } from "lucide-react";
 import { useLiveQuery } from "dexie-react-hooks";
-import { ai,explain,type OutputLanguage,type Translate } from "../lib/client";
+import { ai,AIRequestError,explain,type OutputLanguage,type Translate } from "../lib/client";
 import { isVocabulary,localQuestions } from "../lib/demo";
 import { accuracy,difficulties,id,kinds,localGrade,mastery,normalize,shuffle,type Answer,type Attempt,type Difficulty,type Kind,type Material,type Question } from "../lib/learning";
 import { db } from "../lib/store";
@@ -20,7 +20,7 @@ export const difficultyLabel:Record<Difficulty|"adaptive",[string,string]>={
   easy:["Easy","Asan"],medium:["Medium","Orta"],hard:["Hard","Çətin"],expert:["Expert","Ekspert"],adaptive:["Adaptive","Adaptiv"],
 };
 type Rules={timing:"off"|"total"|"each";minutes:number;hints:boolean;explanations:boolean;skip:boolean;retry:boolean;progress:boolean};
-type Run={questions:Question[];rules:Rules};
+type Run={questions:Question[];rules:Rules;notice?:string};
 type Scope="all"|"topics"|"weak"|"mistakes"|"new"|"unmastered";
 const manualTypes:Kind[]=["multiple","boolean","blank","match","written","translation","listening","speaking"];
 const flexible:Kind[]=["written","translation","code","speaking","blank","calculation"];
@@ -106,25 +106,58 @@ export function QuizPage({t,materials,attempts,mode,initial,initialWeak=false}:{
         }
       } else {
         const previous=answers.slice(-20).map((item)=>item.question.prompt.slice(0,500));
-        for(let startIndex=0;startIndex<count;startIndex+=10) {
+        const seen=new Set<string>();
+        // Smaller requests are more reliable than asking Gemini for ten mixed-format questions at once.
+        // Advance by the number of valid, unique questions actually received, not the requested batch size.
+        let noProgress=0;
+        let attempt=0;
+        let lastError:unknown;
+        while(questions.length<count && noProgress<3 && attempt<Math.ceil(count/4)+6){
           controller.signal.throwIfAborted();
-          setBusy(t("Generating questions","Suallar yaradılır")+" "+(startIndex+1)+"–"+Math.min(count,startIndex+10));
-          const limit=Math.min(45,focusOrdered.length);
-          const start=(startIndex*3)%focusOrdered.length;
+          const remaining=count-questions.length;
+          const batchCount=Math.min(noProgress ? 2 : 4,remaining);
+          setBusy(t("Generating questions","Suallar yaradılır")+" "+(questions.length+1)+"–"+Math.min(count,questions.length+batchCount));
+          const limit=Math.min(16,focusOrdered.length);
+          const start=(attempt*4)%focusOrdered.length;
           const batch=Array.from({length:limit},(_,index)=>focusOrdered[(start+index)%focusOrdered.length]);
           const byConcept=new Map(batch.map((item)=>[item.concept.id,item.material.id]));
-          const response=await ai("quiz",{concepts:batch.map((item)=>item.concept),count:Math.min(10,count-startIndex),language,
-            types:requested,difficulty:level,preferred:batch.slice(0,10).map((item)=>item.concept.id),previous:[...previous,...questions.map((q)=>q.prompt)].slice(-20),
-            hasImage:chosen.some((item)=>/png|jpe?g|webp/u.test(item.format))},t,controller.signal);
-          questions.push(...response.questions.map((question)=>({...question,id:id(),materialId:byConcept.get(question.conceptId)!})));
+          const before=questions.length;
+          attempt++;
+          try {
+            const response=await ai("quiz",{concepts:batch.map((item)=>item.concept),count:batchCount,language,
+              types:requested,difficulty:level,preferred:batch.slice(0,Math.max(4,batchCount)).map((item)=>item.concept.id),
+              previous:[...previous,...questions.map((q)=>q.prompt.slice(0,500))].slice(-20),
+              hasImage:chosen.some((item)=>/png|jpe?g|webp/u.test(item.format))},t,controller.signal);
+            for(const question of response.questions){
+              const key=normalize(question.prompt);
+              const materialId=byConcept.get(question.conceptId);
+              if(seen.has(key)||!materialId)continue;
+              seen.add(key);
+              questions.push({...question,id:id(),materialId});
+              if(questions.length===count)break;
+            }
+          } catch(problem) {
+            if(controller.signal.aborted)throw problem;
+            lastError=problem;
+            // Retry malformed model output with a smaller batch; do not hide real configuration or rate-limit failures.
+            if(!(problem instanceof AIRequestError)||problem.code!=="AI_OUTPUT"){
+              if(!questions.length)throw problem;
+              break;
+            }
+          }
+          noProgress=questions.length===before?noProgress+1:0;
         }
+        if(!questions.length&&lastError)throw lastError;
       }
       if (!questions.length) throw new Error(t("No questions match these settings.","Bu seçimlərə uyğun sual yaranmadı."));
       if(shuffleQuestions)questions=shuffle(questions);
       if(shuffleAnswers)questions=questions.map((q)=>({...q,options:shuffle(q.options)}));
       const quizId=id();
       await db.quizzes.add({id:quizId,date:Date.now(),questions});
-      setSessionId(quizId);setRun({questions,rules});setResult(null);
+      setSessionId(quizId);setRun({questions,rules,notice:questions.length<count?t(
+        "Created "+questions.length+" of "+count+" requested questions. Only valid, distinct questions are included.",
+        "İstədiyin "+count+" sualdan "+questions.length+" sual hazırlandı. Yalnız uyğun və fərqli suallar daxil edildi."
+      ):undefined});setResult(null);
     }catch(problem){if(!controller.signal.aborted)setError(explain(problem,t));}
     finally{request.current=null;setBusy("");}
   }
@@ -293,6 +326,7 @@ function Session({mode,run,materials,t,language,semantic,finish,leave}:{mode:"pr
   const choices=question.options.length>0&&!ordered;
   const hasInput=value.some((item)=>item.trim())&&(!ordered||value.length===question.options.length);
   return <>
+    {run.notice&&<p role="status" className="panel">{run.notice}</p>}
     <PageTitle title={isExam?t("Exam session","İmtahan sessiyası"):t("Practice session","Məşq sessiyası")}
       caption={t("Question","Sual")+" "+(index+1)+" / "+questions.length}
       actions={<><button className="btn secondary" onClick={()=>{if(confirm(t("Leave this session without saving?","Sessiyanı saxlamadan çıxmaq istəyirsən?")))leave();}}>{t("Leave","Çıx")}</button>

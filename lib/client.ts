@@ -24,6 +24,10 @@ type Results = {
   tutor:{answer:string;sources:string[]};
 };
 
+export class AIRequestError extends Error {
+  constructor(message:string, readonly code:string, readonly status:number) {super(message);}
+}
+
 export async function ai<K extends keyof Results>(action:K, payload:object, t:Translate, signal?:AbortSignal):Promise<Results[K]> {
   const response = await fetch("/api/ai",{
     method:"POST",headers:{"Content-Type":"application/json"},
@@ -32,7 +36,7 @@ export async function ai<K extends keyof Results>(action:K, payload:object, t:Tr
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
     const pair = reasons[data.error] ?? (response.status===429 ? reasons.RATE_LIMIT : ["Could not reach Gemini. Try again.","Gemini-yə qoşulmaq mümkün olmadı. Yenidən sınayın."]);
-    throw new Error(t(...pair));
+    throw new AIRequestError(t(...pair),typeof data.error === "string" ? data.error : "",response.status);
   }
   return data as Results[K];
 }

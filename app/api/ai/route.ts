@@ -1,6 +1,6 @@
 import { GoogleGenAI, ApiError, type Part } from "@google/genai";
 import { z } from "zod";
-import { analysisSchema, conceptSchema, difficulties, kinds, normalize, questionSchema } from "../../../lib/learning";
+import { analysisSchema, conceptSchema, difficulties, kinds, questionSchema, collectQuizQuestions } from "../../../lib/learning";
 
 export const runtime = "nodejs";
 const maxBytes = 5_700_000;
@@ -72,7 +72,7 @@ function describe(input:z.infer<typeof requestSchema>) {
       schema:analysisSchema, data:{title:input.title,text:input.text,language:input.language}, media:input.media,
     };
     case "quiz": return {
-      rule:"Generate exactly count distinct, source-grounded questions. Use only listed concept IDs, allowed question types, and actual source references. Prefer preferred IDs, avoid previous prompts, and mix formats where allowed. Multiple and image need four distinct options and one answer. Select needs at least two correct options. Boolean needs two localized options and one answer. Matching is an ordering exercise: prompt has numbered cues, options are matching values, answer lists each value in cue order. Sentence and ordering list the options in random order and answer in the correct order. Audio text is required for listening and must stay out of the prompt. Include accepted synonyms for short answers. Distinguish base text and target language for translation. If the selected types are incompatible with the concepts produce an empty questions array.",
+      rule:"Generate exactly count distinct, source-grounded questions. If there are fewer concepts than count, make different questions about the same concepts, without inventing facts. Avoid the previous prompts. Use the exact conceptId, type and difficulty labels in the schema. Answer, options and alternatives are always arrays; use empty arrays for alternatives and for options when not needed. Always include explanation and hint (empty hint if unnecessary). Use only listed concept IDs, allowed question types, and actual source references. Prefer preferred IDs, avoid previous prompts, and mix formats where allowed. Multiple and image need four distinct options and one answer. Select needs at least two correct options. Boolean needs two localized options and one answer. Matching is an ordering exercise: prompt has numbered cues, options are matching values, answer lists each value in cue order. Sentence and ordering list the options in random order and answer in the correct order. Audio text is required for listening and must stay out of the prompt. Include accepted synonyms for short answers. Distinguish base text and target language for translation. If the selected types are incompatible with the concepts, return only valid questions you can support.",
       schema:generatedSchema, data:input,
     };
     case "grade": return {
@@ -104,15 +104,20 @@ export async function POST(request:Request) {
     if (!key) return fail(503,"AI_UNCONFIGURED");
     const model = process.env.GEMINI_MODEL || "gemini-3.1-flash-lite";
     if (!/^[a-z0-9][a-z0-9.-]+$/u.test(model)) return fail(503,"AI_UNCONFIGURED");
-    const parts: Part[] = [{text:JSON.stringify(config.data)}];
-    if (config.media) parts.push({inlineData:{mimeType:config.media.mime,data:config.media.data}});
     const schema = z.toJSONSchema(config.schema, {unrepresentable:"any"});
     const excluded = new Set(["$schema","additionalProperties","maxLength","minLength"]);
     const responseJsonSchema = JSON.parse(JSON.stringify(schema, (field, value) => excluded.has(field) ? undefined : value));
     const provider = new GoogleGenAI({apiKey:key, httpOptions:{baseUrl:process.env.GOOGLE_GEMINI_BASE_URL, timeout:12000, retryOptions:{attempts:1}}});
     const instructions = system + config.rule + " Respond in the requested language code (source means keep the material's language).";
+    const quizQuestions: z.infer<typeof questionSchema>[] = [];
     for (let attempt=0; attempt<2; attempt++) {
       const structured = attempt === 0;
+      const batchData = input.action === "quiz" ? {
+        ...input, count: input.count - quizQuestions.length,
+        previous:[...input.previous,...quizQuestions.map(q=>q.prompt.slice(0,500))].slice(-20),
+      } : config.data;
+      const parts: Part[] = [{text:JSON.stringify(batchData)}];
+      if (config.media) parts.push({inlineData:{mimeType:config.media.mime,data:config.media.data}});
       let json: string | undefined;
       try {
         const response = await provider.models.generateContent({
@@ -131,21 +136,24 @@ export async function POST(request:Request) {
         if (structured && error instanceof ApiError && error.status === 400) {
           continue;
         }
+        if (input.action === "quiz" && quizQuestions.length && !request.signal.aborted) break;
         throw error;
       }
       const value = (json ?? "").trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/iu, "$1");
       let payload:unknown;
       try { payload = JSON.parse(value); } catch { continue; }
+      if (input.action === "quiz") {
+        quizQuestions.push(...collectQuizQuestions(payload,input,quizQuestions));
+        if (quizQuestions.length >= input.count) return Response.json({questions:quizQuestions},{headers:cache});
+        continue;
+      }
       const data = config.schema.safeParse(payload);
       if (!data.success) continue;
-      if (input.action === "quiz" && "questions" in data.data) {
-        const sources = new Map(input.concepts.map((item) => [item.id,item.source]));
-        const unique = new Set(data.data.questions.map((q) => normalize(q.prompt)));
-        if (data.data.questions.length !== input.count || unique.size !== input.count || data.data.questions.some((q) => !sources.has(q.conceptId) || !input.types.includes(q.type) || (q.type==="image" && !input.hasImage))) continue;
-        return Response.json({questions:data.data.questions.map((q) => ({...q,source:sources.get(q.conceptId)}))},{headers:cache});
-      }
       return Response.json(data.data,{headers:cache});
     }
+    // Keep usable, source-checked questions even when the model returns a short or partly invalid batch.
+    // The client requests small additional batches until it reaches the requested total.
+    if (input.action === "quiz" && quizQuestions.length) return Response.json({questions:quizQuestions},{headers:cache});
     return fail(422,"AI_OUTPUT");
   } catch (error) {
     if (error instanceof ApiError) {

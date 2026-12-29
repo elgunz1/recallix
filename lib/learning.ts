@@ -45,6 +45,40 @@ export const questionSchema = z.object({
     ctx.addIssue({code: "custom", message: "Invalid question format"});
   }
 });
+// Never discard an entire AI-generated quiz because one question has the wrong shape.
+export function collectQuizQuestions(
+  payload: unknown,
+  input: {concepts: Concept[]; types: Kind[]; count: number; hasImage: boolean; difficulty: Difficulty | "adaptive"},
+  existing: z.infer<typeof questionSchema>[] = [],
+) {
+  const result: z.infer<typeof questionSchema>[] = [];
+  const questions = (payload && typeof payload === "object" && "questions" in payload) ? payload.questions : null;
+  if (!Array.isArray(questions)) return result;
+  const sources = new Map(input.concepts.map(c => [c.id,c.source]));
+  const seen = new Set(existing.map(q => normalize(q.prompt)));
+  for (const item of questions) {
+    if (result.length + existing.length >= input.count) break;
+    if (!item || typeof item !== "object" || typeof item.conceptId !== "string" || !sources.has(item.conceptId)) continue;
+    const parsed = questionSchema.safeParse({
+      ...item,
+      // These are metadata from the request, not model claims. The actual source is authoritative.
+      source: sources.get(item.conceptId),
+      difficulty: item.difficulty ?? (input.difficulty === "adaptive" ? "medium" : input.difficulty),
+      hint: item.hint ?? "",
+      alternatives: item.alternatives ?? [],
+      options: item.options ?? [],
+      answer: typeof item.answer === "string" ? [item.answer] : item.answer,
+    });
+    if (!parsed.success) continue;
+    const q = parsed.data;
+    const key = normalize(q.prompt);
+    if (!key || seen.has(key) || !input.types.includes(q.type) || (q.type === "image" && !input.hasImage)) continue;
+    seen.add(key);
+    result.push(q);
+  }
+  return result;
+}
+
 export type Question = z.infer<typeof questionSchema> & {id: string; materialId: string};
 export type Material = {
   id: string; title: string; language: string; summary: string; concepts: Concept[]; format: string;

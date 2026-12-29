@@ -21,3 +21,17 @@ test("mastery requires repeated evidence and reviews are rescheduled",()=>{
   expect(easy.interval).toBeGreaterThan(first.interval);
   expect(again.due).toBeLessThan(easy.due);
 });
+
+test("AI quiz keeps valid questions from partial output and rejects invalid formats",async()=>{
+  const {collectQuizQuestions}=await import("../lib/learning");
+  const candidate={conceptId:"c",type:"multiple",prompt:"What is the meaning?",options:["book","car","house","tree"],answer:["book"],explanation:"The source says book.",difficulty:"easy",source:"Hallucinated source"};
+  const input={concepts:[{id:"c",term:"книга",meaning:"book",source:"Actual source",topic:"Vocabulary"}],types:["multiple"] as const,count:3,hasImage:false,difficulty:"easy" as const};
+  const settings={...input,types:[...input.types]};
+  const first=collectQuizQuestions({questions:[candidate,{...candidate,prompt:"Bad options",options:["book","car"]},{...candidate,prompt:"Wrong ID",conceptId:"other"},{...candidate,prompt:"What is the meaning?"}]},settings);
+  expect(first).toHaveLength(1);
+  expect(first[0].source).toBe("Actual source");
+  const next=collectQuizQuestions({questions:[{...candidate,prompt:"What is the meaning?"},{...candidate,prompt:"Choose the translation",answer:"book"},{...candidate,prompt:"Identify the word"}]},settings,first);
+  expect(next).toHaveLength(2);
+  expect(next[0].answer).toEqual(["book"]);
+  expect(collectQuizQuestions({questions:[{...candidate,prompt:"Wrong type",type:"boolean",options:["True","False"],answer:["True"]}]},settings)).toEqual([]);
+});

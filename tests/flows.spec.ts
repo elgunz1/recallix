@@ -97,3 +97,33 @@ test("Gemini route validates inputs and surfaces missing configuration",async({r
   }
   expect((await request.get("/admin")).status()).toBe(404);
 });
+
+test("AI quiz retries invalid and short batches without losing questions",async({page})=>{
+  await page.goto("/library");
+  await page.locator("header.page-title").getByRole("button",{name:"Add material"}).click();
+  await page.locator('input[type="file"]').setInputFiles({name:"Test words.txt",mimeType:"text/plain",buffer:Buffer.from("книга = kitab\nдом = ev\nвода = su\nгород = şəhər")});
+  await button(page,"Add manually");
+  await button(page,"Save material");
+  let calls=0;
+  const prompts:string[]=[];
+  await page.route("**/api/ai",async route=>{
+    const body=route.request().postDataJSON();
+    if(body.action!=="quiz"){await route.fallback();return;}
+    calls++;
+    if(calls===1){await route.fulfill({status:422,json:{error:"AI_OUTPUT"}});return;}
+    expect(body.count).toBeLessThanOrEqual(4);
+    const q=body.concepts[0];
+    const prompt="Question "+calls;
+    prompts.push(prompt);
+    await route.fulfill({status:200,json:{questions:[{conceptId:q.id,type:"multiple",prompt,options:[q.meaning,"a","b","c"],answer:[q.meaning],alternatives:[],hint:"",difficulty:"easy",source:q.source,explanation:q.meaning}]}});
+  });
+  await page.goto("/practice");
+  await page.getByLabel("Question count").fill("3");
+  await page.getByLabel("Test format").selectOption("single");
+  await page.getByRole("radio",{name:"Multiple choice"}).check();
+  await page.getByLabel("Send selected concepts and written answers to Gemini.").check();
+  await button(page,"Start test");
+  await expect(page.getByRole("heading",{name:"Practice session"})).toBeVisible();
+  expect(calls).toBe(4);
+  expect(prompts).toHaveLength(3);
+});
